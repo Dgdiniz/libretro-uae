@@ -7,7 +7,12 @@
 
 #define DEBUGGER
 #define FILESYS /* filesys emulation */
+/* The drives made of the computer's files, and the hard disk images, answer the
+ * Amiga from threads of their own. A WebAssembly module has threads only when
+ * it is built with them; in any other, each request is answered as it comes. */
+#if !defined(__EMSCRIPTEN__) || defined(__EMSCRIPTEN_PTHREADS__)
 #define UAE_FILESYS_THREADS
+#endif
 #define AUTOCONFIG /* autoconfig support, fast ram, harddrives etc.. */
 //#define JIT /* JIT compiler support */
 //#define USE_JIT_FPU

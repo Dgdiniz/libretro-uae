@@ -2512,7 +2512,9 @@ static void abort_async (struct hardfileprivdata *hfpd, uaecptr request, int err
 	}
 }
 
+#ifdef UAE_FILESYS_THREADS
 static void hardfile_thread (void *devs);
+#endif
 static int start_thread (TrapContext *ctx, int unit)
 {
 	struct hardfileprivdata *hfpd = &hardfpd[unit];
@@ -2521,10 +2523,15 @@ static int start_thread (TrapContext *ctx, int unit)
 		return 1;
 	memset (hfpd, 0, sizeof (struct hardfileprivdata));
 	hfpd->base = trap_get_areg(ctx, 6);
+#ifdef UAE_FILESYS_THREADS
 	init_comm_pipe (&hfpd->requests, 300, 3);
 	uae_sem_init (&hfpd->sync_sem, 0, 0);
 	uae_start_thread (_T("hardfile"), hardfile_thread, hfpd, NULL);
 	uae_sem_wait (&hfpd->sync_sem);
+#else
+	/* With no thread, hardfile_beginio answers each request itself. */
+	hfpd->thread_running = 1;
+#endif
 	return hfpd->thread_running;
 }
 
@@ -2604,9 +2611,13 @@ static uae_u32 REGPARAM2 hardfile_close (TrapContext *ctx)
 	if (trap_get_word(ctx, hfpd->base + 32) == 0) {
 		scsi_free(hfpd->sd);
 		hfpd->sd = NULL;
+#ifdef UAE_FILESYS_THREADS
 		write_comm_pipe_pvoid(&hfpd->requests, NULL, 0);
 		write_comm_pipe_pvoid(&hfpd->requests, NULL, 0);
 		write_comm_pipe_u32(&hfpd->requests, 0, 1);
+#else
+		hfpd->thread_running = 0;
+#endif
 	}
 	return 0;
 }
@@ -3004,6 +3015,19 @@ static int hardfile_canquick (TrapContext *ctx, struct hardfiledata *hfd, uae_u8
 	return hardfile_can_quick (command);
 }
 
+static void hardfile_answer (TrapContext *ctx, struct hardfileprivdata *hfpd, uae_u8 *iobuf, uaecptr request)
+{
+	if (hardfile_do_io(ctx, get_hardfile_data_controller((int)(hfpd - &hardfpd[0])), hfpd, iobuf, request) == 0) {
+		put_byte_host(iobuf + 30, get_byte_host(iobuf + 30) & ~1);
+		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
+		release_async_request(hfpd, request);
+		uae_ReplyMsg(request);
+	} else {
+		hf_log2 (_T("async request %08X\n"), request);
+		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
+	}
+}
+
 static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 {
 	int canquick;
@@ -3052,14 +3076,19 @@ static uae_u32 REGPARAM2 hardfile_beginio (TrapContext *ctx)
 		add_async_request(hfpd, iobuf, request, ASYNC_REQUEST_TEMP, 0);
 		put_byte_host(iobuf + 30, get_byte_host(iobuf + 30) & ~1);
 		trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
+#ifdef UAE_FILESYS_THREADS
 		trap_set_background(ctx);
 		write_comm_pipe_pvoid(&hfpd->requests, ctx, 0);
 		write_comm_pipe_pvoid(&hfpd->requests, iobuf, 0);
 		write_comm_pipe_u32(&hfpd->requests, request, 1);
+#else
+		hardfile_answer(ctx, hfpd, iobuf, request);
+#endif
 		return 0;
 	}
 }
 
+#ifdef UAE_FILESYS_THREADS
 static void hardfile_thread (void *devs)
 {
 	struct hardfileprivdata *hfpd = (struct hardfileprivdata*)devs;
@@ -3077,19 +3106,13 @@ static void hardfile_thread (void *devs)
 			uae_sem_post (&hfpd->sync_sem);
 			uae_sem_post (&change_sem);
 			return;
-		} else if (hardfile_do_io(ctx, get_hardfile_data_controller((int)(hfpd - &hardfpd[0])), hfpd, iobuf, request) == 0) {
-			put_byte_host(iobuf + 30, get_byte_host(iobuf + 30) & ~1);
-			trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
-			release_async_request(hfpd, request);
-			uae_ReplyMsg(request);
-		} else {
-			hf_log2 (_T("async request %08X\n"), request);
-			trap_put_bytes(ctx, iobuf + 8, request + 8, 48 - 8);
 		}
+		hardfile_answer(ctx, hfpd, iobuf, request);
 		trap_background_set_complete(ctx);
 		uae_sem_post (&change_sem);
 	}
 }
+#endif
 
 void hardfile_reset (void)
 {

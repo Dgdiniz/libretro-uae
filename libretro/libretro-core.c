@@ -7098,6 +7098,12 @@ static bool retro_create_config(void)
       else if (dc_get_image_type(full_path) == DC_IMAGE_TYPE_CD
             || m3u == (1 << DC_IMAGE_TYPE_CD))
       {
+#ifndef UAE_FILESYS_THREADS
+         /* The CD drives of the CDTV and the CD32 are read from threads, and
+          * wait for them. A build with none says so at once. */
+         log_cb(RETRO_LOG_ERROR, "This build runs no CDs of the CDTV or the CD32: \"%s\".\n", path_basename(full_path));
+         return false;
+#endif
          /* Check if model is specified in the path on 'Automatic' */
          if (!strcmp(opt_model, "auto"))
          {

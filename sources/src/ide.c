@@ -834,15 +834,29 @@ static void setbsy (struct ide_hdf *ide)
 	ide->regs.ide_status &= ~IDE_STATUS_DRQ;
 }
 
+#ifndef UAE_FILESYS_THREADS
+/* With no thread to ask, the call that brings a request answers it. */
+static void do_process_rw_command (struct ide_hdf *ide);
+static void do_process_packet_command (struct ide_hdf *ide);
+#endif
+
 static void process_rw_command (struct ide_hdf *ide)
 {
 	setbsy (ide);
+#ifdef UAE_FILESYS_THREADS
 	write_comm_pipe_u32 (&ide->its->requests, ide->num, 1);
+#else
+	do_process_rw_command (ide);
+#endif
 }
 static void process_packet_command (struct ide_hdf *ide)
 {
 	setbsy (ide);
+#ifdef UAE_FILESYS_THREADS
 	write_comm_pipe_u32 (&ide->its->requests, ide->num | 0x8000, 1);
+#else
+	do_process_packet_command (ide);
+#endif
 }
 
 static void atapi_data_done (struct ide_hdf *ide)
@@ -1569,6 +1583,7 @@ void ide_write_reg (struct ide_hdf *ide, int ide_reg, uae_u32 val)
 	}
 }
 
+#ifdef UAE_FILESYS_THREADS
 static void ide_thread (void *idedata)
 {
 	struct ide_thread_state *its = (struct ide_thread_state*)idedata;
@@ -1585,13 +1600,16 @@ static void ide_thread (void *idedata)
 	}
 	its->state = -1;
 }
+#endif
 
 void start_ide_thread(struct ide_thread_state *its)
 {
 	if (!its->state) {
 		its->state = 1;
+#ifdef UAE_FILESYS_THREADS
 		init_comm_pipe (&its->requests, 100, 1);
 		uae_start_thread (_T("ide"), ide_thread, its, NULL);
+#endif
 	}
 }
 
@@ -1599,10 +1617,12 @@ void stop_ide_thread(struct ide_thread_state *its)
 {
 	if (its->state > 0) {
 		its->state = 0;
+#ifdef UAE_FILESYS_THREADS
 		write_comm_pipe_u32 (&its->requests, 0xffffffff, 1);
 		while(its->state == 0)
 			sleep_millis (10);
 		its->state = 0;
+#endif
 	}
 }
 

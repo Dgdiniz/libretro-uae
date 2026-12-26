@@ -8574,37 +8574,63 @@ static bool retro_update_av_info(void)
    return true;
 }
 
-/* Gives the frontend the machine's memory, and gives it again once it is
- * somewhere else: a reset after another model or size was chosen, or a state
- * of another machine, allocates it anew. */
+/* Describes one memory from the address its first byte is at. A bank keeps a
+ * byte by the low bits of its address, so one that starts in the middle of
+ * its own size, as 8 MB of fast memory at $200000, goes round to the bank's
+ * first bytes at the next multiple of that size: those are an entry of their
+ * own. */
+static unsigned retro_describe_memory(struct retro_memory_descriptor *entry,
+      const addrbank *bank, uaecptr start, const char *name)
+{
+   size_t size = bank->allocated_size;
+   size_t begin;
+   unsigned i, count;
+
+   if (!bank->baseaddr || !size)
+      return 0;
+
+   begin = (start - bank->startaccessmask) & bank->mask;
+   count = begin ? 2 : 1;
+   for (i = 0; i < count; i++)
+   {
+      entry[i].flags     = RETRO_MEMDESC_SYSTEM_RAM;
+      entry[i].ptr       = bank->baseaddr;
+      entry[i].offset    = i ? 0 : begin;
+      entry[i].start     = i ? start + (size - begin) : start;
+      entry[i].len       = i ? begin : size - begin;
+      entry[i].addrspace = name;
+   }
+   return count;
+}
+
+/* Gives the frontend the machine's memories, each where the processor sees
+ * it, and gives them again once one is somewhere else: a reset after another
+ * model or size was chosen, or a state of another machine, allocates them
+ * anew, and the system gives a board of fast memory its place. */
 static void retro_update_memory_maps(bool force)
 {
-   static const void *given_at[3];
-   static size_t given_size[3];
-   bool same = !force;
-   unsigned i;
+   static struct retro_memory_descriptor given[6];
+   struct retro_memory_descriptor memdesc[6];
+   struct retro_memory_map mmap;
+   unsigned count = 0;
+   uaecptr fast   = fastmem_bank[0].start;
 
-   struct retro_memory_descriptor memdesc[] = {
-      {RETRO_MEMDESC_SYSTEM_RAM, chipmem_bank.baseaddr, 0, 0, 0, 0, chipmem_bank.allocated_size, "CHIP"},
-      {RETRO_MEMDESC_SYSTEM_RAM, bogomem_bank.baseaddr, 0, 0, 0, 0, bogomem_bank.allocated_size, "SLOW"},
-      {RETRO_MEMDESC_SYSTEM_RAM, fastmem_bank[0].baseaddr, 0, 0, 0, 0, fastmem_bank[0].allocated_size, "FAST"}
-   };
+   /* Not placed yet: the first board goes to the start of the space for them. */
+   if (!fast || fast == 0xffffffff)
+      fast = 0x200000;
 
-   struct retro_memory_map mmap = {
-      memdesc,
-      sizeof(memdesc) / sizeof(memdesc[0])
-   };
+   memset(memdesc, 0, sizeof(memdesc));
+   count += retro_describe_memory(memdesc + count, &chipmem_bank, chipmem_bank.start, "CHIP");
+   count += retro_describe_memory(memdesc + count, &bogomem_bank, bogomem_bank.start, "SLOW");
+   count += retro_describe_memory(memdesc + count, &fastmem_bank[0], fast, "FAST");
 
-   for (i = 0; i < 3; i++)
-   {
-      if (given_at[i] != memdesc[i].ptr || given_size[i] != memdesc[i].len)
-         same = false;
-      given_at[i]   = memdesc[i].ptr;
-      given_size[i] = memdesc[i].len;
-   }
+   if (!force && !memcmp(given, memdesc, sizeof(given)))
+      return;
+   memcpy(given, memdesc, sizeof(given));
 
-   if (!same)
-      environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
+   mmap.descriptors     = memdesc;
+   mmap.num_descriptors = count;
+   environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
 }
 
 void retro_run(void)

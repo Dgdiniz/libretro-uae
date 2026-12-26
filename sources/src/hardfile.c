@@ -1425,7 +1425,7 @@ static int checkbounds (struct hardfiledata *hfd, uae_u64 offset, uae_u64 len, i
 
 static bool is_writeprotected(struct hardfiledata *hfd)
 {
-	return hfd->ci.readonly || hfd->dangerous || currprefs.harddrive_read_only;
+	return hfd->ci.readonly || hfd->dangerous || currprefs.harddrive_read_only || hdf_is_protected_target (hfd);
 }
 
 static int nodisk (struct hardfiledata *hfd)

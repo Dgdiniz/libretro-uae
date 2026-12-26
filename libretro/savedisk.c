@@ -22,6 +22,7 @@
 #include "deps/libz/zlib.h"
 
 #include "savedisk.h"
+#include "savehdf.h"
 
 extern retro_log_printf_t log_cb;
 
@@ -65,6 +66,11 @@ void savedisk_set_directories(const char *save_directory, const char *work_direc
    snprintf(save_folder, sizeof(save_folder), "%s", save_directory);
    snprintf(kept_folder, sizeof(kept_folder), "%s/disks", save_directory);
    snprintf(work_folder, sizeof(work_folder), "%s", work_directory);
+}
+
+const char *savedisk_folder(void)
+{
+   return kept_folder;
 }
 
 bool savedisk_covers(const char *disk)
@@ -286,6 +292,13 @@ void savedisk_bring_back(void)
    for (d = disks; d; d = d->next)
       if (!d->looked)
          look_for_kept(d);
+   savehdf_bring_back();
+}
+
+void savedisk_note_write(void)
+{
+   written = true;
+   quiet   = 0;
 }
 
 void savedisk_written(const char *disk)
@@ -295,17 +308,21 @@ void savedisk_written(const char *disk)
    if (!d)
       return;
    d->unkept = true;
-   written   = true;
-   quiet     = 0;
+   savedisk_note_write();
 }
 
 bool savedisk_due(void)
 {
+   unsigned more;
+
    if (!written)
       return false;
    quiet++;
    waited++;
-   return quiet >= QUIET || waited >= WAIT;
+   /* All that was written on a hard disk is packed again every time, which
+    * may be megabytes: the more there is, the less often. */
+   more = savehdf_held() / 64;
+   return quiet >= QUIET + more || waited >= WAIT + more;
 }
 
 bool savedisk_store(void)
@@ -319,6 +336,8 @@ bool savedisk_store(void)
    for (d = disks; d; d = d->next)
       if (!keep(d))
          ok = false;
+   if (!savehdf_store())
+      ok = false;
    return ok;
 }
 
@@ -333,4 +352,5 @@ void savedisk_reset(void)
       disks = next;
    }
    begun = false;
+   savehdf_reset();
 }

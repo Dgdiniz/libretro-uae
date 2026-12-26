@@ -14,6 +14,8 @@
 
 #include "filesys.h"
 #include "zfile.h"
+#include "savedisk.h"
+#include "savehdf.h"
 
 #include "uae/types.h"
 
@@ -28,11 +30,14 @@
 
 #define MAX_LOCKED_VOLUMES 8
 
+extern bool opt_floppy_write_redirect;
+
 struct hardfilehandle
 {
 	int zfile;
 	struct zfile *zf;
 	HANDLE h;
+	struct save_hdf *save;
 	BOOL firstwrite;
 	HANDLE locked_volumes[MAX_LOCKED_VOLUMES];
 	bool dismounted;
@@ -271,6 +276,8 @@ int hdf_open_target (struct hardfiledata *hfd, const char *pname)
 		}
 	} else {
 		int zmode = 0;
+		bool redirect = opt_floppy_write_redirect && !hfd->ci.readonly
+			&& hfd->ci.blocksize % 512 == 0 && savedisk_covers (name);
 		char *ext = _tcsrchr (name, '.');
 		if (ext != NULL) {
 			ext++;
@@ -279,7 +286,7 @@ int hdf_open_target (struct hardfiledata *hfd, const char *pname)
 					zmode = 1;
 			}
 		}
-		h = fopen (name, hfd->ci.readonly ? "rb" : "r+b");
+		h = fopen (name, hfd->ci.readonly || redirect ? "rb" : "r+b");
 		if (h == INVALID_HANDLE_VALUE)
 			goto end;
 		hfd->handle->h = h;
@@ -321,6 +328,16 @@ int hdf_open_target (struct hardfiledata *hfd, const char *pname)
 				hfd->physsize = hfd->virtsize = zfile_ftell (hfd->handle->zf);
 				zfile_fseek (hfd->handle->zf, 0, SEEK_SET);
 				hfd->handle_valid = HDF_HANDLE_ZFILE;
+			}
+			if (redirect) {
+				hfd->handle->save = savehdf_open (name, hfd->physsize);
+				/* One that is written itself */
+				if (!hfd->handle->save && !hfd->handle->zfile) {
+					h = freopen (name, "r+b", h);
+					hfd->handle->h = h;
+					if (h == INVALID_HANDLE_VALUE)
+						goto end;
+				}
 			}
 		} else {
 			write_log ("HDF '%s' failed to open. error = %d\n", name, errno);
@@ -544,6 +561,7 @@ int hdf_read_target (struct hardfiledata *hfd, void *buffer, uae_u64 offset, int
 			maxlen = len > CACHE_SIZE ? CACHE_SIZE : len;
 			ret = hdf_read_2 (hfd, p, offset, maxlen);
 		}
+		savehdf_read (hfd->handle->save, offset, p, ret);
 		got += ret;
 		if (ret != maxlen)
 			return got;
@@ -569,6 +587,13 @@ static int hdf_write_2 (struct hardfiledata *hfd, void *buffer, uae_u64 offset, 
 	if (hdf_seek (hfd, offset))
 		return 0;
 	poscheck (hfd, len);
+	if (hfd->handle->save) {
+		if (hfd->handle_valid == HDF_HANDLE_LINUX)
+			outlen = fread (hfd->cache, 1, len, hfd->handle->h);
+		else
+			outlen = zfile_fread (hfd->cache, 1, len, hfd->handle->zf);
+		return outlen == len && savehdf_write (hfd->handle->save, offset, buffer, hfd->cache, len) ? len : 0;
+	}
 	memcpy (hfd->cache, buffer, len);
 	if (hfd->handle_valid == HDF_HANDLE_LINUX) {
 	    const TCHAR *name = hfd->emptyname == NULL ? _T("<unknown>") : hfd->emptyname;
@@ -620,6 +645,11 @@ int hdf_write_target (struct hardfiledata *hfd, void *buffer, uae_u64 offset, in
 		len -= maxlen;
 	}
 	return got;
+}
+
+bool hdf_is_protected_target (struct hardfiledata *hfd)
+{
+	return hfd->handle && savehdf_is_damaged (hfd->handle->save);
 }
 
 int hdf_resize_target (struct hardfiledata *hfd, uae_u64 newsize)

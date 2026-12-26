@@ -28,6 +28,11 @@ void savedisk_bring_back(void);
 /* A drive wrote on this disk. */
 void savedisk_written(const char *disk);
 
+/* For what is written on hard disks (savehdf.c), kept in the same folder and
+ * at the same moments. */
+const char *savedisk_folder(void);
+void savedisk_note_write(void);
+
 /* Once a frame: whether it is time to keep what was written. */
 bool savedisk_due(void);
 

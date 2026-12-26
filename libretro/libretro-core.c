@@ -587,8 +587,8 @@ static void upload_output_audio_buffer()
    output_audio_buffer.size = 0;
 }
 
-/* With "Floppy Write Redirect" on, what games write on floppies is kept by
- * disk, see savedisk.c. */
+/* With "Floppy Write Redirect" on, what games write on floppies and on hard
+ * disk images is kept by disk, see savedisk.c and savehdf.c. */
 static void floppy_register_redirect(void)
 {
    unsigned i;
@@ -1212,7 +1212,7 @@ static void retro_set_core_options()
          "puae_floppy_write_redirect",
          "Media > Floppy Write Redirect",
          "Floppy Write Redirect",
-         "Writes to a substitute disk under 'saves' instead of original disks. Works also with IPF images.",
+         "Keeps what is written on floppy disks and on hard disk images under 'saves' and never writes the original files. Works also with IPF images.",
          NULL,
          "media",
          {

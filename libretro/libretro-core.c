@@ -3,6 +3,7 @@
 #include "libretro-mapper.h"
 #include "libretro-graph.h"
 #include "libretro-vkbd.h"
+#include "savedisk.h"
 
 #include "retrodep/WHDLoad_files.zip.c"
 #include "retrodep/WHDLoad_prefs.gz.c"
@@ -118,6 +119,7 @@ static bool opt_video_vresolution_auto = false;
 bool opt_floppy_sound_empty_mute = false;
 bool opt_floppy_multidrive = false;
 bool opt_floppy_write_redirect = false;
+static bool floppy_redirect_open = false;
 uint8_t opt_autoloadfastforward = 0;
 uint8_t opt_use_whdload = 1;
 uint8_t opt_use_whdload_theme = 0;
@@ -585,56 +587,49 @@ static void upload_output_audio_buffer()
    output_audio_buffer.size = 0;
 }
 
-static void floppy_open_redirect(int8_t drive)
+/* With "Floppy Write Redirect" on, what games write on floppies is kept by
+ * disk, see savedisk.c. */
+static void floppy_register_redirect(void)
 {
-   /* Force check for redirected save disks and uncompress found gzs */
-   if (opt_floppy_write_redirect)
-   {
-      uint8_t i;
-      uint8_t drive_i    = 0;
-      uint8_t max_drives = MAX_FLOPPY_DRIVES;
+   unsigned i;
 
-      if (drive > -1)
-      {
-         drive_i    = drive;
-         max_drives = drive + 1;
-      }
+   savedisk_set_directories(retro_save_directory, retro_temp_directory);
 
-      for (i = drive_i; i < max_drives; i++)
-      {
-         if (!string_is_empty(changed_prefs.floppyslots[i].df))
-         {
-            const char *saveimagepath = DISK_get_saveimagepath(changed_prefs.floppyslots[i].df, -2);
-            char parent_path[RETRO_PATH_MAX];
+   /* Disks of the same bytes are told apart by their place in the set */
+   for (i = 0; opt_floppy_write_redirect && dc && i < dc->count; i++)
+      if (dc->types[i] == DC_IMAGE_TYPE_FLOPPY)
+         savedisk_path(dc->files[i]);
+}
 
-            strlcpy(parent_path, changed_prefs.floppyslots[i].df, sizeof(parent_path));
-            path_parent_dir(parent_path, strlen(parent_path));
+static void floppy_open_redirect(void)
+{
+   uint8_t i;
 
-            if (parent_path[strlen(parent_path)-1] == DIR_SEP_CHR)
-               parent_path[strlen(parent_path)-1] = '\0';
+   /* Once, as the machine goes on for the first time: a frontend may lay the
+    * saves down after the content is loaded */
+   if (floppy_redirect_open)
+      return;
+   floppy_redirect_open = true;
 
-            if (string_is_equal(parent_path, retro_save_directory))
-               continue;
-
-            if (!string_is_empty(saveimagepath) && !path_is_valid(saveimagepath))
-            {
-               char gz_saveimagepath[RETRO_PATH_MAX];
-               snprintf(gz_saveimagepath, sizeof(gz_saveimagepath), "%s%s",
-                     saveimagepath, ".gz");
-
-               if (path_is_valid(gz_saveimagepath))
-                  gz_uncompress(gz_saveimagepath, saveimagepath);
-            }
-
-            disk_setwriteprotect(&currprefs, i, changed_prefs.floppyslots[i].df, 0);
-            DISK_reinsert(i);
-         }
-      }
-   }
+   savedisk_bring_back();
+   for (i = 0; opt_floppy_write_redirect && i < MAX_FLOPPY_DRIVES; i++)
+      DISK_open_saveimage(i);
 }
 
 static void floppy_close_redirect(int8_t drive)
 {
+   savedisk_store();
+
+   if (opt_floppy_write_redirect)
+   {
+      uint8_t i;
+
+      for (i = 0; drive < 0 && i < MAX_FLOPPY_DRIVES; i++)
+         if (!string_is_empty(changed_prefs.floppyslots[i].df))
+            disk_eject(i);
+      return;
+   }
+
    /* Force check for redirected save disks to remove unsaved */
    {
       uint8_t i;
@@ -4175,9 +4170,6 @@ static void update_variables(void)
                if (!opt_floppy_multidrive)
                   break;
             }
-
-            if (opt_floppy_write_redirect)
-               floppy_open_redirect(-1);
          }
       }
    }
@@ -4927,7 +4919,6 @@ bool retro_disk_set_eject_state(bool ejected)
                   }
 
                strcpy(changed_prefs.floppyslots[0].df, dc->files[dc->index]);
-               floppy_open_redirect(0);
                DISK_reinsert(0);
                break;
             case DC_IMAGE_TYPE_CD:
@@ -8587,6 +8578,8 @@ void retro_run(void)
 {
    static uint8_t old_frame = 0;
 
+   floppy_open_redirect();
+
    /* Core options */
    bool updated = false;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &updated) && updated)
@@ -8681,6 +8674,9 @@ void retro_run(void)
       retro_reset_soft();
    else if (request_reset_hard)
       retro_reset_hard();
+
+   if (savedisk_due())
+      savedisk_store();
 }
 
 bool retro_load_game(const struct retro_game_info *info)
@@ -8730,14 +8726,13 @@ bool retro_load_game(const struct retro_game_info *info)
    if (!retro_create_config())
       return false;
 
+   floppy_register_redirect();
+
    /* Initialise emulation */
    umain(sizeof(uae_argv)/sizeof(*uae_argv), uae_argv);
 
    /* Run emulation first pass */
    restart_pending = m68k_go(1, 0);
-
-   /* Force check for redirected save disks */
-   floppy_open_redirect(-1);
 
    /* Save states
     * > Ensure that save state file path is empty,
@@ -8790,6 +8785,8 @@ void retro_unload_game(void)
 
    /* Close redirected save disks */
    floppy_close_redirect(-1);
+   savedisk_reset();
+   floppy_redirect_open = false;
 
    /* Ensure save state de-serialization file
     * is closed/NULL
@@ -8862,6 +8859,8 @@ bool retro_serialize(void *data_, size_t size)
 bool retro_unserialize(const void *data_, size_t size)
 {
    bool success = false;
+
+   floppy_open_redirect();
 
    /* Cannot restore state while any 'savestate'
     * operation is underway

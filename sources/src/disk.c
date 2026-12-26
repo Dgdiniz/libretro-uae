@@ -77,6 +77,7 @@ int disk_debug_track = -1;
 
 #ifdef __LIBRETRO__
 #include "libretro-core.h"
+#include "savedisk.h"
 extern bool opt_floppy_write_redirect;
 #undef write_log
 #define write_log
@@ -1167,6 +1168,13 @@ TCHAR *DISK_get_saveimagepath(const TCHAR *name, int type)
 {
 	int typev = type;
 
+#ifdef __LIBRETRO__
+	if (opt_floppy_write_redirect) {
+		const char *path = savedisk_path(name);
+		if (path)
+			return my_strdup(path);
+	}
+#endif
 	for (int i = 0; i < 2; i++) {
 		if (typev == 0 || (typev == -1 && saveimageoriginalpath) || (typev == -2 && (saveimageoriginalpath || i == 1))) {
 			TCHAR si_name[MAX_DPATH], si_path[MAX_DPATH];
@@ -1266,6 +1274,12 @@ static int openwritefile (struct uae_prefs *p, drive *drv, int create)
 	} else if (zfile_iscompressed (drv->diskfile)) {
 		drv->wrprot = 1;
 	}
+#ifdef __LIBRETRO__
+	/* Any disk can be written where its writes go to a save image, but for one
+	 * whose kept image does not open: the game is told, and it is left alone. */
+	if (opt_floppy_write_redirect && savedisk_covers(currprefs.floppyslots[drv->drvnum].df))
+		drv->wrprot = savedisk_is_damaged(currprefs.floppyslots[drv->drvnum].df);
+#endif
 	return drv->writediskfile ? 1 : 0;
 }
 
@@ -2939,6 +2953,41 @@ static bool convert_adf_to_ext2 (drive *drv, int mode)
 	return true;
 }
 
+#ifdef __LIBRETRO__
+/* The track goes whole, as the game made it, to the disk's save image, which
+ * the first write makes; the player's file is never written. */
+static void drive_write_saveimage (drive *drv, int tr)
+{
+	const TCHAR *name = currprefs.floppyslots[drv->drvnum].df;
+
+	if (!drv->writediskfile) {
+		TCHAR *path = DISK_get_saveimagepath(name, -2);
+		disk_creatediskfile (&currprefs, path, 1, drv->ddhd > 1 ? DRV_35_HD : DRV_35_DD, -1, NULL, false, false, NULL);
+		xfree(path);
+		openwritefile(&currprefs, drv, 1);
+	}
+	if (!drv->writediskfile)
+		return;
+	drive_write_ext2 (drv->bigmfmbuf, drv->writediskfile, &drv->writetrackdata[tr],
+		floppy_writemode > 0 ? dsklength2 * 8 : drv->tracklen);
+	/* Moving in the file hands it what was written. */
+	zfile_fseek (drv->writediskfile, 0, SEEK_SET);
+	savedisk_written(name);
+}
+
+/* What an earlier session kept of the disk in a drive may be laid down once
+ * the disk is in it: opens it there. */
+void DISK_open_saveimage (int num)
+{
+	drive *drv = &floppy[num];
+
+	if (!drv->diskfile || drv->writediskfile)
+		return;
+	if (openwritefile(&currprefs, drv, 0))
+		drive_fill_bigbuf (drv, side, 1);
+}
+#endif
+
 static void drive_write_data (drive * drv)
 {
 	int ret = -1;
@@ -2949,6 +2998,13 @@ static void drive_write_data (drive * drv)
 		drv->buffered_side = 2;
 		return;
 	}
+#ifdef __LIBRETRO__
+	if (opt_floppy_write_redirect && savedisk_covers(currprefs.floppyslots[drv->drvnum].df)) {
+		drive_write_saveimage(drv, tr);
+		drv->tracktiming[0] = 0;
+		return;
+	}
+#endif
 	if (drv->writediskfile) {
 		drive_write_ext2 (drv->bigmfmbuf, drv->writediskfile, &drv->writetrackdata[tr],
 			floppy_writemode > 0 ? dsklength2 * 8 : drv->tracklen);
@@ -5938,6 +5994,15 @@ void restore_disk_finish (void)
 					}
 				}
 			}
+#endif
+#ifdef __LIBRETRO__
+			/* The state holds the track under the head as it was, and the disk may
+			 * have been written since: what the save image has goes over it, or the
+			 * next write would put the old track back. A track the state was in the
+			 * middle of writing is left to be finished. */
+			if (opt_floppy_write_redirect && dskdmaen != DSKDMA_WRITE && floppy[i].writediskfile
+				 && floppy[i].writetrackdata[floppy[i].cyl * 2 + side].bitlen > 0)
+				drive_fill_bigbuf (&floppy[i], side, 1);
 #endif
 			update_drive_gui (i, true);
 			cnt++;

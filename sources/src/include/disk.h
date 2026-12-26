@@ -92,6 +92,9 @@ extern int DISK_history_add (const TCHAR *name, int idx, int type, int donotchec
 extern TCHAR *DISK_history_get (int idx, int type);
 int DISK_examine_image (struct uae_prefs *p, int num, struct diskinfo *di, bool deepcheck, TCHAR *info);
 extern TCHAR *DISK_get_saveimagepath(const TCHAR *name, int type);
+#ifdef __LIBRETRO__
+extern void DISK_open_saveimage (int num);
+#endif
 extern void DISK_reinsert (int num);
 extern int disk_prevnext (int drive, int dir);
 extern int disk_prevnext_name (TCHAR *img, int dir);

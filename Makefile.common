@@ -22,6 +22,7 @@ SOURCES_C += \
 	$(LIBRETRO)/libretro-glue.c \
 	$(LIBRETRO)/libretro-vkbd.c \
 	$(LIBRETRO)/libretro-graph.c \
+	$(LIBRETRO)/savedisk.c \
 	$(DEPS_DIR)/libz/unzip.c \
 	$(DEPS_DIR)/libz/ioapi.c
 

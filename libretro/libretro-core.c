@@ -8574,6 +8574,39 @@ static bool retro_update_av_info(void)
    return true;
 }
 
+/* Gives the frontend the machine's memory, and gives it again once it is
+ * somewhere else: a reset after another model or size was chosen, or a state
+ * of another machine, allocates it anew. */
+static void retro_update_memory_maps(bool force)
+{
+   static const void *given_at[3];
+   static size_t given_size[3];
+   bool same = !force;
+   unsigned i;
+
+   struct retro_memory_descriptor memdesc[] = {
+      {RETRO_MEMDESC_SYSTEM_RAM, chipmem_bank.baseaddr, 0, 0, 0, 0, chipmem_bank.allocated_size, "CHIP"},
+      {RETRO_MEMDESC_SYSTEM_RAM, bogomem_bank.baseaddr, 0, 0, 0, 0, bogomem_bank.allocated_size, "SLOW"},
+      {RETRO_MEMDESC_SYSTEM_RAM, fastmem_bank[0].baseaddr, 0, 0, 0, 0, fastmem_bank[0].allocated_size, "FAST"}
+   };
+
+   struct retro_memory_map mmap = {
+      memdesc,
+      sizeof(memdesc) / sizeof(memdesc[0])
+   };
+
+   for (i = 0; i < 3; i++)
+   {
+      if (given_at[i] != memdesc[i].ptr || given_size[i] != memdesc[i].len)
+         same = false;
+      given_at[i]   = memdesc[i].ptr;
+      given_size[i] = memdesc[i].len;
+   }
+
+   if (!same)
+      environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
+}
+
 void retro_run(void)
 {
    static uint8_t old_frame = 0;
@@ -8677,6 +8710,8 @@ void retro_run(void)
 
    if (savedisk_due())
       savedisk_store();
+
+   retro_update_memory_maps(false);
 }
 
 bool retro_load_game(const struct retro_game_info *info)
@@ -8759,18 +8794,7 @@ bool retro_load_game(const struct retro_game_info *info)
    save_state_file_size += 128 * 1000;
    save_state_file_size += (size_t)nr_units() * 100 * 1024;
 
-   struct retro_memory_descriptor memdesc[] = {
-      {RETRO_MEMDESC_SYSTEM_RAM, chipmem_bank.baseaddr, 0, 0, 0, 0, chipmem_bank.allocated_size, "CHIP"},
-      {RETRO_MEMDESC_SYSTEM_RAM, bogomem_bank.baseaddr, 0, 0, 0, 0, bogomem_bank.allocated_size, "SLOW"},
-      {RETRO_MEMDESC_SYSTEM_RAM, fastmem_bank[0].baseaddr, 0, 0, 0, 0, fastmem_bank[0].allocated_size, "FAST"}
-   };
-
-   struct retro_memory_map mmap = {
-      memdesc,
-      sizeof(memdesc) / sizeof(memdesc[0])
-   };
-
-   environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &mmap);
+   retro_update_memory_maps(true);
    return true;
 }
 
@@ -8926,6 +8950,7 @@ bool retro_unserialize(const void *data_, size_t size)
              * completed successfully... */
             request_reset_drawing = true;
             success               = true;
+            retro_update_memory_maps(false);
          }
          else
          {
